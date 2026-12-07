@@ -1,7 +1,7 @@
-FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
 # Builder: only /app/.venv is copied out, so uv/pip never reach runtime.
-FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 AS builder
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS builder
 
 COPY --from=uv /uv /uvx /bin/
 
@@ -9,7 +9,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock crap2feed.py README.md LICENSE ./
 RUN uv sync --frozen --no-dev
 
-FROM python:3.15-slim@sha256:65a65fc7b30b06cb6df4930fd4650697cb23f4c2698ab81fc87e4b031bc36928 AS runtime
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS runtime
 
 # uid/gid 1000 matches the default first-user uid on most Linux hosts, so a
 # bind-mounted ./something:/data (see README) needs no extra host-side chown.

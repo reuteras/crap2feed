@@ -46,6 +46,10 @@ feeds:
     url: https://www.crowdstrike.com/en-us/blog/
     output: clownstrike.xml
 
+  - name: Fortra blog (former Tripwire)
+    url: https://www.fortra.com/blog
+    output: fortra.xml
+
   - name: Group-IB blog
     url: https://www.group-ib.com/blog/
     output: group-ib.xml

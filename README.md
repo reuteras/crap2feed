@@ -1,5 +1,9 @@
 # crap2feed
 
+<p align="center">
+  <img src="assets/logo.svg" alt="crap2feed logo" width="160">
+</p>
+
 Since many companies and organisations don't think that RSS/Atom is needed
 for blogs, this tool scrapes their blog index pages and generates Atom
 feeds for them anyway.

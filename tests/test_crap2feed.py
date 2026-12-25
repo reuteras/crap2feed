@@ -14,7 +14,9 @@ from bs4 import BeautifulSoup
 
 from crap2feed import (
     CURRENT_FEED,
+    INDEX_STRATEGY_ANCHORS,
     build_atom,
+    check_url,
     eds_date_to_str,
     eds_index_urls,
     eds_sheet_to_articles,
@@ -703,3 +705,25 @@ def test_parse_html_quiet_for_html(caplog: pytest.LogCaptureFixture) -> None:
             "https://example.com/x",
         )
     assert not caplog.records
+
+
+def test_check_url_prints_index_strategy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--check names the strategy that found the articles, even the default one."""
+    article = {
+        "url": "https://example.com/blog/post",
+        "title": "A post",
+        "date_str": "",
+    }
+    monkeypatch.setattr(
+        "crap2feed.scrape_index",
+        lambda *_args, **_kwargs: ([article], INDEX_STRATEGY_ANCHORS),
+    )
+    monkeypatch.setattr(
+        "crap2feed.fetch_article_metadata", lambda _article: {"title": "A post"}
+    )
+
+    check_url("https://example.com/blog/")
+
+    assert "Index strategy: anchors" in capsys.readouterr().out

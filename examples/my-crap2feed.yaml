@@ -62,6 +62,10 @@ feeds:
     url: https://intezer.com/blog
     output: intezer.xml
 
+  - name: Kali Linux
+    url: https://www.kali.org/blog/
+    output: kali.xml
+
   - name: The Mitten Mac
     url: https://themittenmac.com/blog
     output: mitten_mac.xml

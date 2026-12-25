@@ -9,6 +9,23 @@ The **Hall of shame** lists sites that used to publish a working RSS/Atom
 feed, dropped it, and are the reason crap2feed needed a new scraping
 strategy.
 
+## 0.5.0 — 2026-12-25
+
+### Added
+
+- The index strategy that found a feed's articles is now always shown:
+  `--check` prints an `Index strategy:` line, and the
+  `Found N articles` log line names it. Before, it was only logged when
+  it was something other than the default `anchors`.
+- `examples/my-crap2feed.yaml` includes the Kali Linux blog. Its pages still
+  advertise `https://www.kali.org/rss.xml`, but that URL returned a 404 on
+  2026-12-25.
+
+### Changed
+
+- The separate `Using '...' index strategy` log line is gone. Its
+  information is now part of the `Found N articles` line.
+
 ## 0.4.1 — 2026-11-26
 
 ### Fixed

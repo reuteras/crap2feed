@@ -1328,8 +1328,6 @@ def scrape_index(
             article_list = _try_html_index_strategy(strategy_name, blog_url, soup)
             if article_list:
                 used_strategy = strategy_name
-                if strategy_name != INDEX_STRATEGY_ANCHORS:
-                    log.info("Using '%s' index strategy", strategy_name)
                 break
 
         for strategy_name, strategy in JSON_INDEX_STRATEGIES.items():
@@ -1339,7 +1337,6 @@ def scrape_index(
                 continue  # Already tried (and failed) above.
             article_list = strategy(blog_url)
             if article_list:
-                log.info("Using '%s' index strategy", strategy_name)
                 used_strategy = strategy_name
 
     def sort_key(item: dict[str, str]) -> datetime:
@@ -1471,9 +1468,10 @@ def _generate_feed(
 
     new_count = sum(1 for a in articles if a["url"] not in feed_cache)
     log.info(
-        "[%s] Found %d articles (%d cached, %d new)",
+        "[%s] Found %d articles using '%s' index strategy (%d cached, %d new)",
         name,
         len(articles),
+        used_strategy,
         len(articles) - new_count,
         new_count,
     )
@@ -1744,7 +1742,7 @@ def check_url(url: str) -> None:
     Standalone command — no config file or output directory needed. Nothing
     is written to disk; this only prints what generate_feed() would produce.
     """
-    articles, _ = scrape_index(url, max_items=CHECK_PREVIEW_ITEMS)
+    articles, used_strategy = scrape_index(url, max_items=CHECK_PREVIEW_ITEMS)
     if not articles:
         log.error("No articles found at %s", url)
         log.error(
@@ -1753,9 +1751,8 @@ def check_url(url: str) -> None:
         )
         sys.exit(1)
 
-    print(
-        f"\nFound {len(articles)} article(s) (showing up to {CHECK_PREVIEW_ITEMS}):\n"
-    )
+    print(f"\nFound {len(articles)} article(s) (showing up to {CHECK_PREVIEW_ITEMS}):")
+    print(f"Index strategy: {used_strategy}\n")
     for i, a in enumerate(articles, 1):
         print(f"{i}. {a.get('title') or '(no title from index page)'}")
         print(f"   {a['url']}")

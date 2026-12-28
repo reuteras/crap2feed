@@ -2,25 +2,35 @@
 
 Covers date parsing/formatting, XML escaping, __NEXT_DATA__ scoring, JSON
 index conversion (public blog index, EDS sheet, Obsidian Publish), and
-anchor/Atom-feed generation. Network-touching functions (fetch, get_article_metadata)
-are out of scope here since they'd need mocked HTTP.
+anchor/Atom-feed generation, plus how failed feeds are handled (with fetch()
+replaced by a fake). fetch() itself is out of scope since it'd need mocked HTTP.
 """
 
 import logging
+import threading
+from collections.abc import Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
+import requests
 from bs4 import BeautifulSoup
 
 from crap2feed import (
+    CACHE_FILENAME,
     CURRENT_FEED,
     INDEX_STRATEGY_ANCHORS,
+    FeedHandler,
+    FeedServer,
+    ServeConfig,
     build_atom,
     check_url,
     eds_date_to_str,
     eds_index_urls,
     eds_sheet_to_articles,
     find_nextdata_post_lists,
+    load_cache,
+    main,
     nextdata_item_to_article,
     obsidian_cache_to_articles,
     output_filename,
@@ -35,6 +45,7 @@ from crap2feed import (
     scrape_index_article_cards,
     title_from_url,
     to_rfc3339,
+    write_feeds,
     xml_escape,
 )
 
@@ -727,3 +738,126 @@ def test_check_url_prints_index_strategy(
     check_url("https://example.com/blog/")
 
     assert "Index strategy: anchors" in capsys.readouterr().out
+
+
+GOOD_FEED = {"name": "Good", "url": "https://good.example/blog", "output": "good.xml"}
+DEAD_FEED = {"name": "Dead", "url": "https://dead.example/blog", "output": "dead.xml"}
+ARTICLE_URL = "https://good.example/blog/first-post"
+HTTP_OK = 200
+HTTP_BAD_GATEWAY = 502
+
+
+class FakeSite:
+    """Stand-in for fetch(): serves `pages`, and 404s for any other URL."""
+
+    def __init__(self) -> None:
+        """Start with a working index and article page for GOOD_FEED."""
+        self.requested: list[str] = []
+        self.pages = {
+            GOOD_FEED["url"]: '<a href="/blog/first-post">The very first post</a>',
+            ARTICLE_URL: "<title>The very first post, in full</title>",
+        }
+
+    def fetch(self, url: str) -> BeautifulSoup:
+        """Return the page at `url` or raise like a real 404 does."""
+        self.requested.append(url)
+        if url not in self.pages:
+            raise requests.HTTPError(f"404 Client Error: Not Found for url: {url}")
+        return BeautifulSoup(self.pages[url], "html.parser")
+
+
+@pytest.fixture
+def site(monkeypatch: pytest.MonkeyPatch) -> FakeSite:
+    """Replace fetch() with a FakeSite and drop the politeness delay."""
+    fake = FakeSite()
+    monkeypatch.setattr("crap2feed.fetch", fake.fetch)
+    monkeypatch.setattr("crap2feed.DELAY", 0)
+    return fake
+
+
+@pytest.mark.usefixtures("site")
+def test_write_feeds_keeps_old_file_when_index_fails(tmp_path: Path) -> None:
+    """A dead index leaves the output and its copy alone; other feeds still run."""
+    copy_dir = tmp_path / "copy"
+    copy_dir.mkdir()
+    for directory in (tmp_path, copy_dir):
+        (directory / "dead.xml").write_text("last good feed")
+
+    failed = write_feeds([DEAD_FEED, GOOD_FEED], tmp_path, copy_dir, 20)
+
+    assert failed == ["Dead"]
+    for directory in (tmp_path, copy_dir):
+        assert (directory / "dead.xml").read_text() == "last good feed"
+        assert ARTICLE_URL in (directory / "good.xml").read_text()
+
+
+@pytest.mark.usefixtures("site")
+def test_main_exits_nonzero_when_a_feed_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """main() exits 1 and names the failed feed."""
+    config = {
+        "settings": {"output_dir": str(tmp_path)},
+        "feeds": [dict(DEAD_FEED), dict(GOOD_FEED)],
+    }
+    monkeypatch.setattr("crap2feed.load_config", lambda _path: config)
+    monkeypatch.setattr("sys.argv", ["crap2feed"])
+
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+
+    assert exc_info.value.code == 1
+    assert "1 of 2 feed(s) failed: Dead" in caplog.text
+
+
+def test_failed_article_fetch_is_retried_next_run(
+    site: FakeSite, tmp_path: Path
+) -> None:
+    """A failed article stays in the feed but isn't cached until it succeeds."""
+    article_html = site.pages.pop(ARTICLE_URL)
+    assert write_feeds([GOOD_FEED], tmp_path, None, 20) == []
+    assert ARTICLE_URL in (tmp_path / "good.xml").read_text()
+    assert ARTICLE_URL not in load_cache(tmp_path / CACHE_FILENAME)["Good"]
+
+    site.pages[ARTICLE_URL] = article_html
+    write_feeds([GOOD_FEED], tmp_path, None, 20)
+    assert "The very first post, in full" in (tmp_path / "good.xml").read_text()
+    assert ARTICLE_URL in load_cache(tmp_path / CACHE_FILENAME)["Good"]
+
+
+@pytest.fixture
+def server(tmp_path: Path) -> Iterator[FeedServer]:
+    """Run a FeedServer for both feeds on a free localhost port."""
+    config = ServeConfig(
+        output_dir=tmp_path,
+        cache_path=tmp_path / CACHE_FILENAME,
+        max_items=20,
+        ttl=900,
+        host="127.0.0.1",
+        port=0,
+    )
+    feed_server = FeedServer([GOOD_FEED, DEAD_FEED], config, FeedHandler)
+    thread = threading.Thread(target=feed_server.serve_forever)
+    thread.start()
+    yield feed_server
+    feed_server.shutdown()
+    thread.join()
+    feed_server.server_close()
+
+
+def test_serve_returns_502_and_waits_before_retrying(
+    site: FakeSite, server: FeedServer
+) -> None:
+    """A dead feed gets a 502, is retried once per TTL, and can recover."""
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    with requests.Session() as client:
+        client.trust_env = False  # Never send localhost requests to a proxy.
+        assert client.get(f"{base}/good.xml", timeout=5).status_code == HTTP_OK
+        for _ in range(2):
+            r = client.get(f"{base}/dead.xml", timeout=5)
+            assert r.status_code == HTTP_BAD_GATEWAY
+        assert site.requested.count(DEAD_FEED["url"]) == 1
+
+        site.pages[DEAD_FEED["url"]] = '<a href="/blog/back-again">We are back</a>'
+        server.failed_at["dead.xml"] -= server.ttl
+        assert client.get(f"{base}/dead.xml", timeout=5).status_code == HTTP_OK

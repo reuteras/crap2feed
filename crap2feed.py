@@ -1424,6 +1424,10 @@ def build_atom(feed_name: str, blog_url: str, articles: list[dict[str, str]]) ->
 # ── Per-feed generation ────────────────────────────────────────────────────────
 
 
+class FeedUnavailableError(Exception):
+    """A feed's index could not be fetched, or no articles were found on it."""
+
+
 def generate_feed(
     cfg: dict[str, str],
     cache: dict[str, dict[str, dict[str, str]]],
@@ -1438,6 +1442,9 @@ def generate_feed(
     update on every run and so that we don't hammer the source site for
     pages we've already seen. The remembered strategy serves the same
     purpose for the index page itself: see scrape_index().
+
+    Raises FeedUnavailableError rather than returning an empty feed, so
+    callers can keep the last good copy and report the failure.
     """
     token = CURRENT_FEED.set(cfg["name"])
     try:
@@ -1461,8 +1468,7 @@ def _generate_feed(
         url, max_items=max_items, known_strategy=known_strategy
     )
     if not articles:
-        log.warning("[%s] No articles found on index page.", name)
-        return build_atom(name, url, [])
+        raise FeedUnavailableError(f"no articles found at {url}")
     if used_strategy:
         feed_cache[CACHE_META_KEY] = {"index_strategy": used_strategy}
 
@@ -1494,6 +1500,11 @@ def _generate_feed(
         if meta.get("date") and not a.get(TRUST_INDEX_DATE_KEY):
             a["date"] = meta["date"]
         time.sleep(DELAY)
+
+        if not meta:
+            # The fetch failed (already logged). Use what the index gave us
+            # for now, but don't cache it, so the next run tries again.
+            continue
 
         feed_cache[a["url"]] = {
             "title": a.get("title", ""),
@@ -1627,7 +1638,9 @@ class FeedServer(ThreadingHTTPServer):
     it. cache_lock guards only the shared on-disk metadata cache file
     (save_cache); it deliberately does *not* wrap feed generation itself, so
     two different feeds can be regenerated concurrently instead of
-    serializing on one global lock.
+    serializing on one global lock. failed_at remembers when a feed last
+    failed, so a broken site is retried once per TTL and not on every poll;
+    each entry is only touched while holding that feed's lock.
     """
 
     def __init__(
@@ -1651,9 +1664,14 @@ class FeedServer(ThreadingHTTPServer):
         self.feed_locks: dict[str, threading.Lock] = {
             output: threading.Lock() for output in self.feeds_by_output
         }
+        self.failed_at: dict[str, float] = {}
 
     def get_feed_xml(self, feed_cfg: dict[str, str]) -> str:
-        """Return this feed's XML, regenerating it only if older than the TTL."""
+        """Return this feed's XML, regenerating it only if older than the TTL.
+
+        Raises FeedUnavailableError if regenerating fails, or did so less
+        than one TTL ago. The copy on disk is left alone in that case.
+        """
         out_name = feed_cfg["output"]
         out_path = self.output_dir / out_name
         with self.feed_locks[out_name]:
@@ -1662,8 +1680,18 @@ class FeedServer(ThreadingHTTPServer):
                 if age < self.ttl:
                     return out_path.read_text(encoding="utf-8")
 
+            failed_at = self.failed_at.get(out_name)
+            if failed_at is not None and time.monotonic() - failed_at < self.ttl:
+                raise FeedUnavailableError("failed recently, not retrying yet")
+
             log.info("=== %s ===", feed_cfg["name"])
-            xml = generate_feed(feed_cfg, self.cache, max_items=self.max_items)
+            try:
+                xml = generate_feed(feed_cfg, self.cache, max_items=self.max_items)
+            except FeedUnavailableError as e:
+                log.error("[%s] Feed not updated: %s", feed_cfg["name"], e)
+                self.failed_at[out_name] = time.monotonic()
+                raise
+            self.failed_at.pop(out_name, None)
             out_path.write_text(xml, encoding="utf-8")
             with self.cache_lock:
                 save_flaresolverr_hosts(self.cache)
@@ -1685,6 +1713,9 @@ class FeedHandler(BaseHTTPRequestHandler):
             return
         try:
             xml = self.server.get_feed_xml(feed_cfg)
+        except FeedUnavailableError:
+            self.send_error(502, "Could not get articles from the source site")
+            return
         except Exception:
             log.exception("Failed to generate feed for %s", self.path)
             self.send_error(500, "Feed generation failed")
@@ -1840,8 +1871,15 @@ def write_feeds(
     output_dir: Path,
     copy_dir: Path | None,
     max_items: int,
-) -> None:
-    """Generate each feed once and write it (plus an optional copy) to disk."""
+) -> list[str]:
+    """Generate each feed once and write it (plus an optional copy) to disk.
+
+    Returns the names of the feeds that failed. Their existing files, if
+    any, are left untouched, and the remaining feeds are still processed.
+    """
+    if copy_dir:
+        copy_dir.mkdir(parents=True, exist_ok=True)
+    failed: list[str] = []
     cache_path = output_dir / CACHE_FILENAME
     cache = load_cache(cache_path)
     seed_flaresolverr_hosts(cache)
@@ -1849,7 +1887,12 @@ def write_feeds(
         out_path = output_dir / feed_cfg["output"]
 
         log.info("=== %s ===", feed_cfg["name"])
-        xml = generate_feed(feed_cfg, cache, max_items=max_items)
+        try:
+            xml = generate_feed(feed_cfg, cache, max_items=max_items)
+        except FeedUnavailableError as e:
+            log.error("[%s] Feed not updated: %s", feed_cfg["name"], e)
+            failed.append(feed_cfg["name"])
+            continue
         out_path.write_text(xml, encoding="utf-8")
         log.info("Written: %s", out_path)
         if copy_dir:
@@ -1858,6 +1901,7 @@ def write_feeds(
             log.info("Copied to: %s", dest_path)
     save_flaresolverr_hosts(cache)
     save_cache(cache_path, cache)
+    return failed
 
 
 def main() -> None:
@@ -1927,9 +1971,12 @@ def main() -> None:
         return
 
     copy_dir = Path(args.copy) if args.copy else None
-    if copy_dir:
-        copy_dir.mkdir(parents=True, exist_ok=True)
-    write_feeds(feeds, output_dir, copy_dir, max_items)
+    failed = write_feeds(feeds, output_dir, copy_dir, max_items)
+    if failed:
+        log.error(
+            "%d of %d feed(s) failed: %s", len(failed), len(feeds), ", ".join(failed)
+        )
+        sys.exit(1)
 
 
 if __name__ == "__main__":

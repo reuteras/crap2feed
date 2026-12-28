@@ -28,8 +28,8 @@ are in [README.md](README.md).
   parsing/formatting, XML escaping, `__NEXT_DATA__` scoring, anchor
   scraping, Atom rendering) with stdlib-free unit tests via pytest — a
   deliberate dev dependency, not one added speculatively (see dependency
-  policy below). Network-touching functions (`fetch`, `get_article_metadata`)
-  aren't covered; they'd need mocked HTTP. Run with `uv run pytest`.
+  policy below). It also covers how failed feeds are handled, with `fetch`
+  replaced by a fake; `fetch` itself isn't covered, as it'd need mocked HTTP. Run with `uv run pytest`.
 - CLI argument parsing lives in `build_parser()`, separate from `main()`,
   purely to stay under ruff's `PLR0915` (too-many-statements) limit — `main()`
   was already close to the ceiling before `--quiet`/`--copy` pushed it over.
@@ -353,6 +353,18 @@ flag. Two things to preserve if you touch this:
   shared on-disk JSON write), not feed generation itself, so two different
   feeds regenerating at the same time don't serialize on one lock — only the
   disk write of the shared cache dict does.
+
+- `FeedServer.failed_at` makes a failing feed wait one TTL before the next
+  attempt. A failure leaves the output file (and its mtime) untouched, so
+  without this every poll of a broken feed would re-scrape the site.
+
+## Failed feeds must stay visible
+
+`generate_feed` raises `FeedUnavailableError` when the index can't be fetched
+or yields no articles; it never returns an empty feed. `write_feeds` keeps
+the old file, continues, and returns the failed names so `main` can exit 1.
+`FeedHandler` turns it into a 502. An empty metadata dict from
+`fetch_article_metadata` means the fetch failed, and is never cached.
 
 ## Gotchas already hit in this repo
 

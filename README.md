@@ -163,6 +163,22 @@ file there after it's written. A typical crontab entry:
 */30 * * * * cd /path/to/crap2feed && uv run crap2feed --quiet --copy /var/www/feeds
 ```
 
+### When a site fails
+
+If a blog's index page can't be fetched (404, DNS error, etc.) or no
+articles are found on it, crap2feed logs an error, leaves that feed's
+existing `.xml` file (and its `--copy` copy) as it was, and carries on with
+the other feeds. When all are done, it exits with status 1, which a systemd
+unit's `OnFailure=` or a cron wrapper can act on. With `--quiet`, cron mails
+you only the warnings and errors.
+
+If only an article page fails, the article stays in the feed with what the
+index page says about it, and the page is tried again on the next run. This
+is logged as a warning and doesn't affect the exit status.
+
+With `--serve`, a feed that can't be regenerated gets a 502 response, so
+your feed reader shows the error. It's retried after `serve_ttl` seconds.
+
 ### Serving feeds on demand (`--serve`)
 
 Instead of a scheduled generate-and-write run, `--serve` starts an HTTP

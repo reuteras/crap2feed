@@ -9,6 +9,25 @@ The **Hall of shame** lists sites that used to publish a working RSS/Atom
 feed, dropped it, and are the reason crap2feed needed a new scraping
 strategy.
 
+## 0.6.0 — 2026-12-28
+
+### Changed
+
+- When a blog's index can't be fetched (a 404, for example) or no articles
+  are found on it, the feed's existing `.xml` file and its `--copy` copy are
+  kept. Before, both were overwritten with an empty feed.
+- crap2feed now exits with status 1 if any feed failed, after processing
+  all of them, and logs which ones. Before, it exited with 0. Commands
+  chained after it with `&&` won't run when a feed has failed.
+- `--serve` answers with a 502 when a feed can't be regenerated, so feed
+  readers show an error. Before, it was a 200 with an empty feed. A failed
+  feed is retried once per `serve_ttl`, not on every request.
+
+### Fixed
+
+- If fetching an article page fails, its incomplete metadata is no longer
+  cached, so the next run tries again.
+
 ## 0.5.0 — 2026-12-25
 
 ### Added

@@ -61,12 +61,44 @@ jobs:
           VALIDATE_JSON_PRETTIER: false
           VALIDATE_YAML_PRETTIER: false
 
+  # Runs the unit tests on every Python version listed in pyproject.toml. The
+  # tests only talk to localhost. uv comes from the image pinned in the
+  # Dockerfile, so Dependabot keeps this copy up to date too.
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.14", "3.15"]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Get uv
+        run: |
+          set -euo pipefail
+          image=$(sed -n 's/^FROM \(.*\) AS uv$/\1/p' Dockerfile)
+          container=$(docker create "$image" /uv)
+          docker cp "$container:/uv" "$RUNNER_TEMP/uv"
+          docker rm "$container"
+
+      - name: Run tests
+        env:
+          UV_PYTHON: ${{ matrix.python }}
+        run: '"$RUNNER_TEMP/uv" run --locked pytest'
+
   # The required check (ruleset required-checks) that Dependabot auto-merge
   # waits for; see dev-docs docs/github.md.
   checks-passed:
     name: Checks passed
     if: always()
-    needs: [build]
+    needs: [build, test]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

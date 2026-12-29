@@ -29,7 +29,12 @@ are in [README.md](README.md).
   scraping, Atom rendering) with stdlib-free unit tests via pytest — a
   deliberate dev dependency, not one added speculatively (see dependency
   policy below). It also covers how failed feeds are handled, with `fetch`
-  replaced by a fake; `fetch` itself isn't covered, as it'd need mocked HTTP. Run with `uv run pytest`.
+  replaced by a fake. `tests/test_fetch.py` covers `fetch` itself (redirects,
+  size limit, retries, FlareSolverr) with real HTTP against servers on
+  localhost; tests must never contact anything else. Run with
+  `uv run pytest`. CI runs the same tests in the `test` job of
+  `.github/workflows/linter.yml`, which the required "Checks passed" check
+  depends on.
 - CLI argument parsing lives in `build_parser()`, separate from `main()`,
   purely to stay under ruff's `PLR0915` (too-many-statements) limit — `main()`
   was already close to the ceiling before `--quiet`/`--copy` pushed it over.

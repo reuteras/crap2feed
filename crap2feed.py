@@ -339,9 +339,21 @@ def _fetch_direct(url: str) -> BeautifulSoup:
     return parse_html(_fetch_direct_bytes(url), url)
 
 
+def parse_json(text: str | bytes | bytearray) -> Any:
+    """Decode remote JSON, raising only ValueError if that isn't possible.
+
+    json.loads() raises RecursionError for extremely nested input, which no
+    caller expects and which would let one hostile page end the whole run.
+    """
+    try:
+        return json.loads(text)
+    except RecursionError as e:
+        raise ValueError("JSON is nested too deeply") from e
+
+
 def fetch_json(url: str) -> Any:
     """Fetch and decode a same-host, size-limited JSON resource directly."""
-    return json.loads(_fetch_direct_bytes(url))
+    return parse_json(_fetch_direct_bytes(url))
 
 
 def fetch_via_flaresolverr(url: str) -> BeautifulSoup:
@@ -377,7 +389,7 @@ def fetch_via_flaresolverr(url: str) -> BeautifulSoup:
             raise ValueError(
                 f"FlareSolverr response for {url} exceeded {MAX_RESPONSE_BYTES} bytes"
             )
-    data = json.loads(content)
+    data = parse_json(content)
     if not isinstance(data, dict):
         raise TypeError(f"FlareSolverr returned a non-object response for {url}")
     if data.get("status") != "ok":
@@ -420,21 +432,33 @@ def fetch(url: str) -> BeautifulSoup:
 
 
 def extract_jsonld(soup: BeautifulSoup) -> dict[str, Any]:
-    """Return first JSON-LD block that looks like an article."""
+    """Return first JSON-LD block that looks like an article.
+
+    This is untrusted remote JSON, so nothing about its shape is assumed.
+    Only the block itself is checked: its values can still be of any type.
+    """
     for tag in soup.find_all("script", type="application/ld+json"):
         try:
-            data = json.loads(tag.string or "")
-        except (json.JSONDecodeError, TypeError):
+            data = parse_json(tag.string or "")
+        except ValueError:
             continue
         # Could be a list or a single object
         candidates = data if isinstance(data, list) else [data]
         for obj in candidates:
-            t = obj.get("@type", "")
-            if isinstance(t, list):
-                t = " ".join(t)
-            if any(x in t for x in ("Article", "BlogPosting", "NewsArticle")):
+            if not isinstance(obj, dict):
+                continue
+            t = obj.get("@type")
+            types = " ".join(
+                x for x in (t if isinstance(t, list) else [t]) if isinstance(x, str)
+            )
+            if any(x in types for x in ("Article", "BlogPosting", "NewsArticle")):
                 return cast(dict[str, Any], obj)
     return {}
+
+
+def text_or_empty(value: Any) -> str:
+    """Return a JSON value stripped if it's a string, else an empty string."""
+    return value.strip() if isinstance(value, str) else ""
 
 
 def extract_og(soup: BeautifulSoup) -> dict[str, str]:
@@ -487,17 +511,19 @@ def get_article_metadata(url: str) -> dict[str, str]:
     title_fallback = (
         soup.title.string.strip() if soup.title and soup.title.string else ""
     )
-    title = jsonld.get("headline") or og.get("title") or title_fallback
+    title = text_or_empty(jsonld.get("headline")) or og.get("title") or title_fallback
     description = (
-        jsonld.get("description") or og.get("description") or first_real_paragraph(soup)
+        text_or_empty(jsonld.get("description"))
+        or og.get("description")
+        or first_real_paragraph(soup)
     )
-    raw_image = jsonld.get("image") or og.get("image") or ""
+    raw_image = jsonld.get("image")
     if isinstance(raw_image, list):
         raw_image = raw_image[0] if raw_image else ""
     if isinstance(raw_image, dict):
         raw_image = raw_image.get("url", "")
-    image = str(raw_image)
-    date_raw = jsonld.get("datePublished") or og.get("date") or ""
+    image = text_or_empty(raw_image) or og.get("image", "")
+    date_raw = text_or_empty(jsonld.get("datePublished")) or og.get("date", "")
     if not date_raw:
         # Some sites (e.g. Webflow-built blogs) render the published date as
         # plain text near the headline with no JSON-LD or OG date metadata
@@ -507,9 +533,9 @@ def get_article_metadata(url: str) -> dict[str, str]:
             date_raw = find_date_near(heading)
 
     return {
-        "title": (title or "").strip(),
-        "description": (description or "").strip(),
-        "image": (image or "").strip(),
+        "title": title.strip(),
+        "description": description.strip(),
+        "image": image.strip(),
         "date": date_raw.strip(),
     }
 
@@ -560,26 +586,31 @@ def find_nextdata_json(soup: BeautifulSoup) -> Any:
     if not isinstance(tag, Tag) or not tag.string:
         return None
     try:
-        return json.loads(tag.string)
-    except json.JSONDecodeError:
+        return parse_json(tag.string)
+    except ValueError:
         return None
 
 
 def find_nextdata_post_lists(node: Any) -> list[list[dict[str, Any]]]:
-    """Recursively collect lists of dicts that look like blog post entries."""
+    """Collect lists of dicts, at any depth, that look like blog post entries.
+
+    Walks the data with a stack and not by recursion, so untrusted JSON can't
+    hit the recursion limit. Candidates are returned in document order.
+    """
     candidates: list[list[dict[str, Any]]] = []
-    if isinstance(node, dict):
-        for value in node.values():
-            candidates.extend(find_nextdata_post_lists(value))
-    elif isinstance(node, list):
-        if node and all(isinstance(item, dict) for item in node):
-            sample_keys = {str(k).lower() for k in node[0]}
-            has_title = any(k in sample_keys for k in NEXTDATA_TITLE_KEYS)
-            has_link = any(k in sample_keys for k in NEXTDATA_LINK_KEYS)
-            if has_title and has_link:
-                candidates.append(cast("list[dict[str, Any]]", node))
-        for item in node:
-            candidates.extend(find_nextdata_post_lists(item))
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            stack.extend(reversed(current.values()))
+        elif isinstance(current, list):
+            if current and all(isinstance(item, dict) for item in current):
+                sample_keys = {str(k).lower() for k in current[0]}
+                has_title = any(k in sample_keys for k in NEXTDATA_TITLE_KEYS)
+                has_link = any(k in sample_keys for k in NEXTDATA_LINK_KEYS)
+                if has_title and has_link:
+                    candidates.append(cast("list[dict[str, Any]]", current))
+            stack.extend(reversed(current))
     return candidates
 
 
@@ -861,7 +892,7 @@ def parse_obsidian_siteinfo(soup: BeautifulSoup) -> dict[str, str]:
         if not m:
             continue
         try:
-            info = json.loads(m.group(1))
+            info = parse_json(m.group(1))
         except ValueError:
             return {}
         if not isinstance(info, dict):
@@ -1551,7 +1582,11 @@ feeds:
 
 
 def load_config(path: Path) -> dict[str, Any]:
-    """Load the YAML config file, creating an example one if missing."""
+    """Load the YAML config file, creating an example one if missing.
+
+    The result always has `settings` and `feeds`, even if the file is empty
+    or has nothing under one of those keys.
+    """
     if not path.exists():
         log.error("Config file not found: %s", path)
         log.info("Creating example config at %s", path)
@@ -1559,7 +1594,17 @@ def load_config(path: Path) -> dict[str, Any]:
         log.info("Edit it and re-run.")
         sys.exit(1)
     with open(path) as f:
-        return cast(dict[str, Any], yaml.safe_load(f))
+        config = yaml.safe_load(f)
+    if config is None:
+        config = {}
+    if not isinstance(config, dict):
+        log.error("Config file %s must contain 'settings:' and 'feeds:'", path)
+        sys.exit(1)
+    return {
+        **config,
+        "settings": config.get("settings") or {},
+        "feeds": config.get("feeds") or [],
+    }
 
 
 # ── Metadata cache ─────────────────────────────────────────────────────────────

@@ -310,6 +310,41 @@ class TestWholeRun:
         assert "<published>2021-07-29T00:00:00Z</published>" in xml
 
 
+TOO_DEEP = "[" * 200_000 + "]" * 200_000
+
+
+class TestHostileJson:
+    """One site's JSON must never stop the other feeds."""
+
+    @pytest.mark.parametrize("depth", [2_000, 200_000])
+    def test_nested_index_json(self, web: FakeWeb, depth: int) -> None:
+        """Deep nesting is survived both when it can be decoded and when not."""
+        nested = "[" * depth + "]" * depth
+        page = f'<script id="__NEXT_DATA__">{nested}</script>'
+        web.pages = {BLOG: page, PUBLIC_JSON: nested, EDS_SHEET: nested}
+        assert scrape_index(BLOG) == ([], "")
+
+    @pytest.mark.parametrize("content", ['["text"]', '{"@type": null}', TOO_DEEP])
+    def test_bad_article_page_does_not_stop_the_run(
+        self, web: FakeWeb, tmp_path: Path, content: str
+    ) -> None:
+        """The article is kept, and the next feed is still written."""
+        script = f'<script type="application/ld+json">{content}</script>'
+        web.pages = {
+            BLOG: ANCHORS_PAGE,
+            f"{BLOG}/from-anchors": script,
+            "https://next.example/blog": ANCHORS_PAGE,
+        }
+        next_feed = {
+            "name": "Next",
+            "url": "https://next.example/blog",
+            "output": "next.xml",
+        }
+        assert write_feeds([FEED, next_feed], tmp_path, None, 20) == []
+        for name in ("site.xml", "next.xml"):
+            assert "Found through anchors" in (tmp_path / name).read_text()
+
+
 def jsonld(data: Any) -> str:
     """Return a JSON-LD script tag."""
     return f'<script type="application/ld+json">{json.dumps(data)}</script>'
@@ -385,6 +420,34 @@ class TestArticleMetadata:
         assert (
             get_article_metadata(ARTICLE)["image"] == f"https://site.example/{expected}"
         )
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            None,
+            "text",
+            ["text", None, 1],
+            {"@type": None},
+            {"@type": [1, None]},
+            {
+                "@type": "Article",
+                "headline": ["a"],
+                "description": {"@value": "a"},
+                "image": {"url": None},
+                "datePublished": 2026,
+            },
+            {"@type": "Article", "headline": None, "image": [[]]},
+        ],
+    )
+    def test_unusual_jsonld_is_ignored(self, web: FakeWeb, data: Any) -> None:
+        """Values of the wrong type count as missing."""
+        web.pages = {ARTICLE: jsonld(data) + OG_TAGS}
+        assert get_article_metadata(ARTICLE) == {
+            "title": "OG title",
+            "description": "OG description",
+            "image": "https://site.example/og.png",
+            "date": "2026-02-02",
+        }
 
     def test_page_without_metadata(self, web: FakeWeb) -> None:
         """Title tag, date near the heading and first real paragraph are used."""
@@ -493,6 +556,41 @@ class TestConfig:
         run_main(monkeypatch, config, "--list", "--quiet", "--agent", "firefox")
         assert logging.getLogger().level == logging.WARNING
         assert "Firefox" in str(SESSION.headers["User-Agent"])
+
+    @pytest.mark.parametrize(
+        ("content", "message"),
+        [
+            ("", "No feeds defined"),
+            ("# only a comment\n", "No feeds defined"),
+            ("settings:\nfeeds:\n", "No feeds defined"),
+            ("- a list\n", "must contain"),
+        ],
+    )
+    def test_empty_or_wrong_config_is_explained(
+        self,
+        config: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        content: str,
+        message: str,
+    ) -> None:
+        """The user gets a message, not a traceback."""
+        config.write_text(content)
+        with pytest.raises(SystemExit) as exc_info:
+            run_main(monkeypatch, config)
+        assert exc_info.value.code == 1
+        assert message in caplog.text
+
+    def test_empty_settings_use_the_defaults(
+        self,
+        config: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Feeds work without any settings."""
+        config.write_text(f"settings:\nfeeds:\n  - {{name: A, url: '{BLOG}'}}\n")
+        run_main(monkeypatch, config, "--list")
+        assert "-> a.xml" in capsys.readouterr().out
 
     def test_nothing_to_do_is_an_error(
         self, config: Path, monkeypatch: pytest.MonkeyPatch

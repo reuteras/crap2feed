@@ -3,7 +3,7 @@
 Covers date parsing/formatting, XML escaping, __NEXT_DATA__ scoring, JSON
 index conversion (public blog index, EDS sheet, Obsidian Publish), and
 anchor/Atom-feed generation, plus how failed feeds are handled (with fetch()
-replaced by a fake). fetch() itself is out of scope since it'd need mocked HTTP.
+replaced by a fake). fetch() itself is covered in test_fetch.py.
 """
 
 import logging

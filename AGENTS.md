@@ -31,7 +31,10 @@ are in [README.md](README.md).
   policy below). It also covers how failed feeds are handled, with `fetch`
   replaced by a fake. `tests/test_fetch.py` covers `fetch` itself (redirects,
   size limit, retries, FlareSolverr) with real HTTP against servers on
-  localhost; tests must never contact anything else. Run with
+  localhost; tests must never contact anything else. `tests/test_sites.py`
+  covers strategy order and memoization, article metadata, config and cache,
+  with only `_fetch_direct_bytes` replaced, so it can assert exactly which
+  URLs are requested. Run with
   `uv run pytest`. CI runs the same tests in the `test` job of
   `.github/workflows/linter.yml`, which the required "Checks passed" check
   depends on.

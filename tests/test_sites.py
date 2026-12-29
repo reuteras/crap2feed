@@ -10,7 +10,7 @@ import json
 import logging
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 import requests
@@ -105,51 +105,60 @@ def web(monkeypatch: pytest.MonkeyPatch) -> FakeWeb:
     return fake
 
 
-# strategy, pages, first article, requests the first time, requests once known
-SITES: list[tuple[str, dict[str, str], str, list[str], list[str]]] = [
-    (
+class Site(NamedTuple):
+    """A kind of site, and what crap2feed should make of it."""
+
+    strategy: str
+    pages: dict[str, str]
+    first_article: str
+    first_run: list[str]  # URLs requested when the strategy isn't known yet
+    later_runs: list[str]  # URLs requested once it is
+
+
+SITES = [
+    Site(
         INDEX_STRATEGY_ANCHORS,
         {BLOG: ANCHORS_PAGE},
         f"{BLOG}/from-anchors",
         [BLOG],
         [BLOG],
     ),
-    (
+    Site(
         INDEX_STRATEGY_NEXTDATA,
         {BLOG: NEXTDATA_PAGE},
         f"{BLOG}/from-nextdata",
         [BLOG],
         [BLOG],
     ),
-    (
+    Site(
         INDEX_STRATEGY_ARTICLE_CARDS,
         {BLOG: CARDS_PAGE},
         f"{HOST}/from-cards/",
         [BLOG],
         [BLOG],
     ),
-    (
+    Site(
         INDEX_STRATEGY_ANCHORS_RELAXED,
         {BLOG: RELAXED_PAGE},
         f"{HOST}/blogs/from-relaxed",
         [BLOG],
         [BLOG],
     ),
-    (
+    Site(
         INDEX_STRATEGY_OBSIDIAN,
         {BLOG: OBSIDIAN_PAGE, OBSIDIAN_CACHE: '{"blog/A note.md": {}}'},
         f"{BLOG}/A+note",
         [BLOG, OBSIDIAN_CACHE],
         [BLOG, OBSIDIAN_CACHE],
     ),
-    (
+    Site(
         INDEX_STRATEGY_PUBLIC_JSON,
         {BLOG: EMPTY_PAGE, PUBLIC_JSON: PUBLIC_JSON_DATA},
         f"{BLOG}/from-public",
         [BLOG, PUBLIC_JSON],
         [PUBLIC_JSON],
     ),
-    (
+    Site(
         INDEX_STRATEGY_EDS_SHEET,
         {BLOG: EMPTY_PAGE, EDS_SHEET: EDS_DATA},
         f"{BLOG}/from-eds",
@@ -162,28 +171,19 @@ SITES: list[tuple[str, dict[str, str], str, list[str], list[str]]] = [
 class TestStrategyChoice:
     """Tests for the order strategies are tried in, and for remembering them."""
 
-    @pytest.mark.parametrize(
-        ("strategy", "pages", "article", "first_run", "later_runs"),
-        SITES,
-        ids=[site[0] for site in SITES],
-    )
-    def test_each_kind_of_site(  # noqa: PLR0913, PLR0917
-        self,
-        web: FakeWeb,
-        strategy: str,
-        pages: dict[str, str],
-        article: str,
-        first_run: list[str],
-        later_runs: list[str],
-    ) -> None:
+    @pytest.mark.parametrize("site", SITES, ids=[site.strategy for site in SITES])
+    def test_each_kind_of_site(self, web: FakeWeb, site: Site) -> None:
         """The right strategy is found, and remembering it saves requests."""
-        web.pages = pages
-        for known, expected_requests in ((None, first_run), (strategy, later_runs)):
+        web.pages = site.pages
+        for known, expected in (
+            (None, site.first_run),
+            (site.strategy, site.later_runs),
+        ):
             web.requested.clear()
             articles, used = scrape_index(BLOG, known_strategy=known)
-            assert used == strategy
-            assert articles[0]["url"] == article
-            assert web.requested == expected_requests
+            assert used == site.strategy
+            assert articles[0]["url"] == site.first_article
+            assert web.requested == expected
 
     def test_default_order_and_known_strategy_priority(self, web: FakeWeb) -> None:
         """When several strategies would work, the known one wins, then the order."""

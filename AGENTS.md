@@ -301,6 +301,12 @@ without understanding why they're there:
 - `fetch()` streams the response body and aborts once it exceeds
   `MAX_RESPONSE_BYTES` (10 MB), so a hostile/huge page can't exhaust
   memory.
+- Remote JSON is decoded with `parse_json()`, never `json.loads()` directly:
+  it turns the `RecursionError` from extremely nested input into a
+  `ValueError`, which `FETCH_ERRORS` covers. Check the type of every value
+  taken from it (`text_or_empty()` for strings), and don't walk it
+  recursively. An exception outside `FETCH_ERRORS` ends the run for all
+  feeds, not only the hostile one.
 - `xml_escape()` strips XML-illegal control characters before entity-
   escaping, since remote titles/descriptions can contain anything.
 - The default `User-Agent` (`HONEST_USER_AGENT`) is built from the

@@ -9,6 +9,20 @@ The **Hall of shame** lists sites that used to publish a working RSS/Atom
 feed, dropped it, and are the reason crap2feed needed a new scraping
 strategy.
 
+## 0.6.1 — 2026-12-29
+
+### Fixed
+
+- One article page with unusual JSON-LD, like `"@type": null` or a headline
+  that isn't text, no longer ends the whole run. Such values are ignored,
+  and the page's Open Graph tags or text are used in their place. Before,
+  crap2feed crashed, the feeds after it weren't updated, and the cache
+  wasn't saved.
+- The same goes for extremely nested JSON, on an article or index page.
+- An empty config file, or one with nothing under `settings:` or `feeds:`,
+  no longer ends in a Python traceback. If there are no feeds, crap2feed
+  says so.
+
 ## 0.6.0 — 2026-12-28
 
 ### Changed
